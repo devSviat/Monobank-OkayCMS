@@ -9,6 +9,7 @@ use Okay\Core\Settings;
 use Okay\Core\OkayContainer\Reference\ServiceReference;
 use Okay\Modules\Sviat\Monobank\Api\MonobankClient;
 use Okay\Modules\Sviat\Monobank\Payment\InvoiceRequestBuilder;
+use Okay\Modules\Sviat\Monobank\Payment\InvoiceReuse;
 use Okay\Modules\Sviat\Monobank\Payment\MoneyConverter;
 use Okay\Modules\Sviat\Monobank\Payment\PaymentProcessor;
 use Okay\Modules\Sviat\Monobank\Security\WebhookVerifier;
@@ -49,6 +50,15 @@ return [
             new ServiceReference(MoneyConverter::class),
             new ServiceReference(EntityFactory::class),
             new ServiceReference(Notify::class),
+            new ServiceReference(Settings::class),
+        ],
+    ],
+    InvoiceReuse::class => [
+        'class'     => InvoiceReuse::class,
+        'arguments' => [
+            new ServiceReference(MonobankClient::class),
+            new ServiceReference(EntityFactory::class),
+            new ServiceReference(PaymentProcessor::class),
         ],
     ],
 ];

@@ -19,7 +19,9 @@ use Okay\Entities\ProductsEntity;
 use Okay\Entities\PurchasesEntity;
 use Okay\Entities\VariantsEntity;
 use Okay\Modules\Sviat\Monobank\Api\MonobankClient;
+use Okay\Modules\Sviat\Monobank\Entities\InvoicesEntity;
 use Okay\Modules\Sviat\Monobank\Payment\InvoiceRequestBuilder;
+use Okay\Modules\Sviat\Monobank\Payment\InvoiceReuse;
 use Okay\Modules\Sviat\Monobank\Payment\InvoiceStatus;
 use Okay\Modules\Sviat\Monobank\Payment\MoneyConverter;
 use Psr\Log\LoggerInterface;
@@ -44,7 +46,9 @@ class InvoiceController extends AbstractController
         Image $image,
         DeliveriesEntity $deliveriesEntity,
         VariantsEntity $variantsEntity,
-        Languages $languages
+        Languages $languages,
+        InvoiceReuse $invoiceReuse,
+        InvoicesEntity $invoicesEntity
     ): void {
         // Лише секретний url: посилання відкривається без входу, а оплачене замовлення
         // веде на сторінку з даними покупця. Номери йдуть підряд, їх перебрали б усі.
@@ -95,6 +99,12 @@ class InvoiceController extends AbstractController
             return;
         }
 
+        $openInvoice = $invoiceReuse->find((int) $order->id, $token, $amountMinor);
+        if ($openInvoice !== null) {
+            Response::redirectTo($openInvoice !== '' ? $openInvoice : $backUrl);
+            return;
+        }
+
         // Мова кошика: якщо в налаштуваннях модуля вибрано конкретну мову — тимчасово
         // перемикаємось на неї (як Notify для листів), і назви товарів/варіантів/доставки
         // тягнемо з каталогу цією мовою, а не зі знімка purchases мовою замовлення.
@@ -131,8 +141,14 @@ class InvoiceController extends AbstractController
             $delivery
         );
 
+        // Явно, бо InvoiceReuse шукає робочі рахунки саме в цьому вікні.
+        $payload['validity'] = InvoiceReuse::VALIDITY;
+
         $response = $monobankClient->createInvoice($token, $payload);
         if (!empty($response['pageUrl'])) {
+            if (!empty($response['invoiceId'])) {
+                $invoicesEntity->record((int) $order->id, (string) $response['invoiceId'], (string) $response['pageUrl'], $amountMinor);
+            }
             Response::redirectTo($response['pageUrl']);
             return;
         }

@@ -5,11 +5,13 @@ namespace Okay\Modules\Sviat\Monobank\Payment;
 use Okay\Core\EntityFactory;
 use Okay\Core\Modules\Extender\ExtenderFacade;
 use Okay\Core\Notify;
+use Okay\Core\Settings;
 use Okay\Entities\CurrenciesEntity;
 use Okay\Entities\OrderHistoryEntity;
 use Okay\Entities\OrdersEntity;
 use Okay\Entities\PaymentsEntity;
 use Okay\Modules\Sviat\Monobank\Api\MonobankClient;
+use Okay\Modules\Sviat\Monobank\Entities\InvoicesEntity;
 use Okay\Modules\Sviat\Monobank\Support\LogSanitizer;
 use Psr\Log\LoggerInterface;
 
@@ -23,7 +25,8 @@ class PaymentProcessor
         private MonobankClient $client,
         private MoneyConverter $moneyConverter,
         private EntityFactory $entityFactory,
-        private Notify $notify
+        private Notify $notify,
+        private Settings $settings
     ) {
     }
 
@@ -70,19 +73,30 @@ class PaymentProcessor
             return ExtenderFacade::execute(__METHOD__, false, func_get_args());
         }
 
+        /** @var InvoicesEntity $invoices */
+        $invoices  = $this->entityFactory->get(InvoicesEntity::class);
+        $invoiceId = (string) ($webhookData['invoiceId'] ?? '');
+        $received  = (int) ($webhookData['amount'] ?? -1);
+
         $expectedAmount = $this->moneyConverter->toMinorUnits((float) $order->total_price, $currency);
-        if ((int) ($webhookData['amount'] ?? -1) !== $expectedAmount) {
-            $this->logger->warning('Monobank webhook: amount mismatch', [
+        $amountMatches  = $received === $expectedAmount;
+        $ccyMatches     = (int) ($webhookData['ccy'] ?? -1) === $this->moneyConverter->currencyNumericCode($currency);
+        if (!$amountMatches || !$ccyMatches) {
+            $this->logger->warning('Monobank webhook: ' . ($amountMatches ? 'currency' : 'amount') . ' mismatch', [
                 'order_id' => (int) $order->id,
                 'expected' => $expectedAmount,
                 'received' => $webhookData['amount'] ?? null,
             ]);
+            // Гроші списано, а замовлення не оплачено: про це має дізнатися людина, один раз на рахунок.
+            if ($invoiceId !== '' && $invoices->claimPayment((int) $order->id, $invoiceId, $received)) {
+                $this->reportForReview($order, $webhookData, 'Сума чи валюта оплати не збігається із замовленням, замовлення не позначене оплаченим.');
+            }
             return ExtenderFacade::execute(__METHOD__, false, func_get_args());
         }
 
-        if ((int) ($webhookData['ccy'] ?? -1) !== $this->moneyConverter->currencyNumericCode($currency)) {
-            $this->logger->warning('Monobank webhook: currency mismatch', ['order_id' => (int) $order->id]);
-            return ExtenderFacade::execute(__METHOD__, false, func_get_args());
+        // Повтор вебхука, вебхук після перевірки стану і hold → success за тим самим рахунком сюди не проходять.
+        if ($invoiceId !== '' && !$invoices->claimPayment((int) $order->id, $invoiceId, $received)) {
+            return ExtenderFacade::execute(__METHOD__, true, func_get_args());
         }
 
         if ((int) $order->paid === 0) {
@@ -91,6 +105,8 @@ class PaymentProcessor
             $this->notify->emailOrderAdmin((int) $order->id);
             $ordersEntity->close((int) $order->id);
             $this->recordPaymentHistory((int) $order->id, $token, $webhookData);
+        } elseif ($invoiceId !== '') {
+            $this->reportForReview($order, $webhookData, 'Замовлення вже було позначене оплаченим. Якщо це друга оплата, поверніть кошти в кабінеті Monobank.');
         }
 
         return ExtenderFacade::execute(__METHOD__, true, func_get_args());
@@ -139,6 +155,39 @@ class PaymentProcessor
             'manager_id' => null,
             'text'       => implode('<br>', $lines),
         ]);
+    }
+
+    /**
+     * Оплата, яку модуль не зарахував: запис в історії й лист на адресу для замовлень.
+     * Повертати кошти вирішує людина, модуль цього не робить.
+     *
+     * @param array<string,mixed> $webhookData
+     */
+    private function reportForReview(object $order, array $webhookData, string $reason): void
+    {
+        $e = static fn ($value): string => htmlspecialchars((string) $value, ENT_QUOTES);
+        $lines = [
+            'Monobank: оплата потребує перевірки',
+            $reason,
+            'InvoiceID: ' . $e($webhookData['invoiceId'] ?? '—'),
+            'Сума: ' . $e(number_format(((int) ($webhookData['amount'] ?? 0)) / 100, 2, '.', '')) . ' (код валюти ' . $e($webhookData['ccy'] ?? '—') . ')',
+        ];
+
+        $this->entityFactory->get(OrderHistoryEntity::class)->add([
+            'order_id'   => (int) $order->id,
+            'manager_id' => null,
+            'text'       => implode('<br>', $lines),
+        ]);
+
+        $to = (string) $this->settings->get('order_email');
+        if ($to !== '') {
+            $this->notify->email(
+                $to,
+                'Monobank: перевірте оплату замовлення #' . (int) $order->id,
+                implode('<br>', $lines),
+                (string) $this->settings->get('notify_from_email')
+            );
+        }
     }
 
     /**
