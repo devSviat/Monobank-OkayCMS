@@ -93,6 +93,6 @@ class PaymentOutcomeHistoryTest extends TestCase
             public function __construct() {}
         };
 
-        return new PaymentProcessor(new NullLogger(), $client, new MoneyConverter(), $factory, $this->createStub(Notify::class));
+        return new PaymentProcessor(new NullLogger(), $client, new MoneyConverter(), $factory, $this->createStub(Notify::class), $this->createStub(\Okay\Core\Settings::class));
     }
 }

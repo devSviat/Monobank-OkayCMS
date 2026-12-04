@@ -38,6 +38,18 @@ class MonobankClient
         return null;
     }
 
+    /** @return array<string,mixed>|null той самий формат, що й тіло вебхука; null, якщо Monobank не відповів */
+    public function getInvoiceStatus(string $token, string $invoiceId): ?array
+    {
+        return $this->send('GET', '/api/merchant/invoice/status?invoiceId=' . urlencode($invoiceId), $token);
+    }
+
+    /** Monobank скасовує лише рахунок, за яким ще не платили. */
+    public function removeInvoice(string $token, string $invoiceId): bool
+    {
+        return $this->send('POST', '/api/merchant/invoice/remove', $token, ['invoiceId' => $invoiceId]) !== null;
+    }
+
     public function getPublicKey(string $token): ?string
     {
         $response = $this->send('GET', '/api/merchant/pubkey', $token);
@@ -76,6 +88,11 @@ class MonobankClient
         $rawResponse = curl_exec($ch);
         $curlError   = curl_error($ch);
         $httpCode    = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+
+        // invoice/remove відповідає на успіх порожнім тілом.
+        if ($httpCode >= 200 && $httpCode < 300 && is_string($rawResponse) && trim($rawResponse) === '') {
+            return [];
+        }
 
         $decoded = is_string($rawResponse) ? json_decode($rawResponse, true) : null;
 
